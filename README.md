@@ -4,6 +4,10 @@ The cloud service of one store. It watches the store's ten freezers, keeps their
 temperature history, decides maintenance requests from service technicians and shows
 it all on a dashboard.
 
+The service also rolls out new software to the freezers in one go (a rollout, see
+`docs/features/remote-software-installation.md`). Rollouts are kept in memory and are
+lost when the service restarts.
+
 The freezers are reached through the **store API** (`docs/store-api.md`). The service
 calls that API; nothing needs to reach the service from outside, so it runs on your
 own machine.
