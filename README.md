@@ -35,6 +35,8 @@ Starts a stand-in for the store API on port 8100 and the service on
 <http://localhost:8000>. The fake store has ten freezers that behave like the real
 ones, and a technician who asks for maintenance on freezers with software 2.x.
 
+Maintenance requests are approved only with a valid technician pass for this store, a known freezer, and a value in range (setpoint -30.0 to -12.0 °C, defrost 5 to 60 minutes). Everything else is rejected. See `docs/architecture.md`, Maintenance approval.
+
 ### With your real store
 
 Copy `.env.example` to `.env` and fill in the store endpoint and token you got at
