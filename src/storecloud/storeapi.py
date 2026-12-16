@@ -102,7 +102,7 @@ class StoreApi:
     def __init__(self, client: httpx.Client):
         self.client = client
 
-    def _call(self, method: str, path: str, model: Any, **kwargs) -> Any:
+    def _json(self, method: str, path: str, **kwargs) -> Any:
         response = self.client.request(method, path, **kwargs)
         if response.is_error:
             try:
@@ -111,7 +111,10 @@ class StoreApi:
             except (ValueError, KeyError, TypeError):
                 code, message = "error", response.text[:200]
             raise StoreApiError(response.status_code, code, message)
-        return TypeAdapter(model).validate_python(response.json())
+        return response.json()
+
+    def _call(self, method: str, path: str, model: Any, **kwargs) -> Any:
+        return TypeAdapter(model).validate_python(self._json(method, path, **kwargs))
 
     def store(self) -> StoreInfo:
         return self._call("GET", "/", StoreInfo)
@@ -140,6 +143,15 @@ class StoreApi:
     def maintenance_requests(self, status: str | None = None) -> list[MaintenanceRequest]:
         params = {"status": status} if status else {}
         return self._call("GET", "/maintenance-requests", list[MaintenanceRequest], params=params)
+
+    def maintenance_request_items(self, status: str | None = None) -> list[Any]:
+        """The requests as the store sent them, not checked. The caller validates each one on its
+        own, so that one malformed request does not hide the others."""
+        params = {"status": status} if status else {}
+        items = self._json("GET", "/maintenance-requests", params=params)
+        if not isinstance(items, list):
+            raise ValueError("maintenance requests are not a list")
+        return items
 
     def decide(self, request_id: str, decision: Literal["approve", "reject"],
                reason: str | None = None) -> MaintenanceRequest:
