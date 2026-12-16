@@ -69,6 +69,34 @@
            border-radius: var(--radius); }
   .banner { margin-top: 20px; padding: 10px 14px; border: 1px solid var(--warn); color: var(--warn);
             border-radius: var(--radius); }
+
+  /* Rollout view */
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; }
+  .form { display: flex; gap: var(--gap); flex-wrap: wrap; align-items: flex-end; }
+  .form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--mist);
+                letter-spacing: .06em; text-transform: uppercase; }
+  .form select { background: var(--night); color: var(--frost); border: 1px solid var(--line);
+                 border-radius: 6px; padding: 7px 10px; font: 14px var(--sans); min-width: 180px; }
+  .form select[multiple] { min-height: 120px; }
+  button { background: var(--ice); color: var(--night); border: 0; border-radius: 6px; padding: 8px 16px;
+           font: 600 14px var(--sans); cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  button:focus-visible, select:focus-visible, tr.clickable:focus-visible { outline: 2px solid var(--ice); outline-offset: 2px; }
+  .hint { font-size: 13px; color: var(--mist); margin-top: 8px; }
+  .notice { margin-top: 12px; padding: 10px 14px; border-radius: var(--radius); border: 1px solid var(--line); }
+  .notice.err { border-color: var(--hot); color: var(--hot); }
+  tr.clickable { cursor: pointer; }
+  tr.clickable:hover td { background: #1b3149; }
+  tr.selected td { background: #1b3149; }
+  .bar { height: 6px; background: var(--night); border-radius: 3px; overflow: hidden; margin-top: 4px; min-width: 80px; }
+  .bar i { display: block; height: 100%; background: var(--ice); }
+  .tag.sent { color: var(--ice); }
+  .tag.pending { color: var(--mist); }
+  .tag.run { color: var(--warn); }
+  .tag.done { color: var(--ok); }
+  .stack { display: grid; gap: var(--gap); }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+  @media (max-width: 640px) { th, td { padding: 7px 8px; } .form select { min-width: 0; width: 100%; } }
 </style>
 </head>
 <body>
@@ -85,6 +113,28 @@
 
   <h2>Maintenance requests</h2>
   <div id="maintenance"></div>
+
+  <h2>Software</h2>
+  <div id="versions"></div>
+
+  <h2>Rollouts</h2>
+  <div class="stack">
+    <div class="panel">
+      <form class="form" id="rollout-form">
+        <label>Version
+          <select id="rollout-version" required></select>
+        </label>
+        <label>Freezers (optional, none selected = all not on version)
+          <select id="rollout-freezers" multiple aria-describedby="freezer-hint"></select>
+        </label>
+        <button type="submit" id="rollout-start">Start rollout</button>
+      </form>
+      <div class="hint" id="freezer-hint">Hold Ctrl or ⌘ to pick several freezers.</div>
+      <div class="notice err" id="rollout-error" hidden role="alert"></div>
+    </div>
+    <div id="rollouts"></div>
+    <div id="rollout-detail"></div>
+  </div>
 </main>
 <script>
 const el = (tag, cls, text) => {
@@ -95,6 +145,17 @@ const el = (tag, cls, text) => {
 };
 const degrees = value => value.toFixed(1) + " °C";
 const clock = iso => new Date(iso).toLocaleTimeString();
+const STATE_LABEL = {
+  pending: ["pending", "pending"], sent: ["sent", "sent"], downloading: ["downloading", "run"],
+  installing: ["installing", "run"], installed: ["installed", "done"], running: ["running", "run"],
+  completed: ["completed", "done"],
+};
+const stateTag = state => {
+  const [label, cls] = STATE_LABEL[state] || [state, "off"];
+  return el("span", "tag " + cls, label);
+};
+let selectedRollout = null;
+let knownVersions = [];
 
 function figure(label, value) {
   const box = el("div", "figure");
@@ -143,8 +204,9 @@ function maintenanceTable(decisions) {
 
 async function refresh() {
   try {
-    const [summary, freezers, decisions] = await Promise.all(
-      ["/summary", "/freezers", "/maintenance-requests?limit=15"].map(u => fetch(u).then(r => r.json())));
+    const [summary, freezers, decisions, versions, rollouts] = await Promise.all(
+      ["/summary", "/freezers", "/maintenance-requests?limit=15", "/software", "/rollouts"]
+        .map(u => fetch(u).then(r => r.json())));
     document.getElementById("store").textContent = summary.store || "Store";
     document.getElementById("synced").textContent =
       summary.last_sync ? "read from the store at " + clock(summary.last_sync) : "waiting for the store…";
@@ -157,10 +219,144 @@ async function refresh() {
       figure("Offline", summary.offline), figure("Alarms", summary.alarms), figure("Software", software));
     document.getElementById("cards").replaceChildren(...freezers.map(card));
     document.getElementById("maintenance").replaceChildren(maintenanceTable(decisions));
+    renderVersions(versions, summary.software);
+    renderFreezerOptions(freezers);
+    renderRollouts(rollouts);
+    if (selectedRollout !== null) await showRollout(selectedRollout);
   } catch (problem) {
     document.getElementById("synced").textContent = "service not reachable";
   }
 }
+
+function renderVersions(versions, inUse) {
+  knownVersions = versions.map(v => v.version);
+  const select = document.getElementById("rollout-version");
+  const previous = select.value;
+  const options = versions.map(v => {
+    const opt = el("option", "", `${v.version} (released ${v.released})`);
+    opt.value = v.version;
+    return opt;
+  });
+  select.replaceChildren(...options);
+  if (knownVersions.includes(previous)) select.value = previous;
+  else if (knownVersions.length) select.value = knownVersions[knownVersions.length - 1];
+
+  if (!versions.length) {
+    document.getElementById("versions").replaceChildren(el("div", "empty", "No software can be installed."));
+    return;
+  }
+  const table = el("table");
+  const head = el("tr");
+  ["Version", "Released", "Notes", "Freezers on it"].forEach(t => head.append(el("th", "", t)));
+  table.append(head);
+  for (const v of versions) {
+    const row = el("tr");
+    row.append(el("td", "num", v.version), el("td", "num", v.released), el("td", "muted", v.notes),
+               el("td", "num", String(inUse[v.version] || 0)));
+    table.append(row);
+  }
+  document.getElementById("versions").replaceChildren(table);
+}
+
+function renderFreezerOptions(freezers) {
+  const select = document.getElementById("rollout-freezers");
+  const chosen = new Set([...select.selectedOptions].map(o => o.value));
+  const options = freezers.map(f => {
+    const opt = el("option", "", `${f.name} (${f.software_version})`);
+    opt.value = f.id;
+    opt.selected = chosen.has(f.id);
+    return opt;
+  });
+  select.replaceChildren(...options);
+}
+
+function renderRollouts(rollouts) {
+  const box = document.getElementById("rollouts");
+  if (!rollouts.length) {
+    box.replaceChildren(el("div", "empty", "No rollouts yet."));
+    return;
+  }
+  const table = el("table");
+  const head = el("tr");
+  ["Started", "Version", "State", "Finished", "Freezers installed"].forEach(t => head.append(el("th", "", t)));
+  table.append(head);
+  for (const r of rollouts) {
+    const row = el("tr", "clickable" + (r.id === selectedRollout ? " selected" : ""));
+    row.tabIndex = 0;
+    row.setAttribute("role", "button");
+    row.setAttribute("aria-pressed", String(r.id === selectedRollout));
+    const done = r.freezers.filter(f => f.state === "installed").length;
+    const state = el("td");
+    state.append(stateTag(r.state));
+    row.append(el("td", "num", clock(r.created_at)), el("td", "num", r.version), state,
+               el("td", "num", r.finished_at ? clock(r.finished_at) : "–"),
+               el("td", "num", `${done} / ${r.freezers.length}`));
+    const pick = () => { selectedRollout = r.id; refresh(); };
+    row.addEventListener("click", pick);
+    row.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
+    table.append(row);
+  }
+  box.replaceChildren(table);
+}
+
+async function showRollout(id) {
+  const box = document.getElementById("rollout-detail");
+  const r = await fetch("/rollouts/" + id).then(res => res.json());
+  if (r.detail) { box.replaceChildren(el("div", "empty", "Rollout not found.")); selectedRollout = null; return; }
+  const head = el("h2", "", `Rollout ${r.id} · ${r.version}`);
+  const table = el("table");
+  const th = el("tr");
+  ["Freezer", "State", "Progress"].forEach(t => th.append(el("th", "", t)));
+  table.append(th);
+  for (const f of r.freezers) {
+    const row = el("tr");
+    const bar = el("div", "bar");
+    const progress = f.progress_pct ?? (f.state === "installed" ? 100 : 0);
+    const fill = el("i");
+    fill.style.width = progress + "%";
+    bar.append(fill);
+    const progressCell = el("td");
+    progressCell.append(el("span", "num", progress + " %"), bar);
+    const state = el("td");
+    state.append(stateTag(f.state));
+    row.append(el("td", "", f.freezer_id), state, progressCell);
+    table.append(row);
+  }
+  const refreshed = el("div", "hint", "Refreshed at " + clock(new Date().toISOString()) + " · state: " + r.state);
+  box.replaceChildren(head, table, refreshed);
+}
+
+document.getElementById("rollout-form").addEventListener("submit", async e => {
+  e.preventDefault();
+  const errorBox = document.getElementById("rollout-error");
+  const button = document.getElementById("rollout-start");
+  const body = { version: document.getElementById("rollout-version").value };
+  const freezerIds = [...document.getElementById("rollout-freezers").selectedOptions].map(o => o.value);
+  if (freezerIds.length) body.freezer_ids = freezerIds;
+  button.disabled = true;
+  errorBox.hidden = true;
+  try {
+    const res = await fetch("/rollouts", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const detail = data.detail;
+      const text = typeof detail === "string" ? detail : detail && detail.message ? detail.message : "The rollout could not be started.";
+      errorBox.textContent = text;
+      errorBox.hidden = false;
+    } else {
+      selectedRollout = data.id;
+    }
+  } catch (problem) {
+    errorBox.textContent = "The service is not reachable.";
+    errorBox.hidden = false;
+  } finally {
+    button.disabled = false;
+    refresh();
+  }
+});
+
 refresh();
 setInterval(refresh, 3000);
 </script>
