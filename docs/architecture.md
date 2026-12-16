@@ -70,9 +70,12 @@ defrost warms it a little. Both are computed when the API is asked.
 
 ## Rollout view
 
-Not built yet. The feature asks for a dashboard screen that lists the rollouts and,
-for one rollout, every freezer with its state, and lets an operator start one. Until
-it exists, rollouts are used through the HTTP API above.
+The dashboard (`static/index.html`) has a Rollouts section. It has a form that starts a
+rollout: pick a version from `GET /software` and one or more freezers (none selected
+means the default set, which leaves out freezers already on the version). Below the
+form, a table lists the rollouts from `GET /rollouts`, newest first. Selecting one shows
+its detail: every freezer with its state and progress, from `GET /rollouts/{id}`. A
+refused start (`409`, `422`, `404`) is shown in the form's error box.
 
 ## The fake store
 
