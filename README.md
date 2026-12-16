@@ -93,8 +93,7 @@ None of them needs Docker or a network.
 
 - `test_baseline.py` passes today and must keep passing.
 - `test_rollout.py` belongs to the feature in
-  `docs/features/remote-software-installation.md`. **It fails today: the feature is
-  not built yet.** The feature is done when it passes.
+  `docs/features/remote-software-installation.md`. It passes: the feature is built.
 
 The fake store runs with short timings (an install takes about half a second), so a
 working rollout finishes in a few seconds. A test waiting on a rollout gives up as soon
