@@ -99,7 +99,7 @@ come from the service desk key endpoint, never from the token. The signature is 
 (60 s) of leeway, `sub` is a string of 1 to 64 characters. The key is cached for
 `KEY_MAX_AGE_SECONDS` (600 s); a pass that fails its signature triggers one key refetch
 at most every `KEY_REFETCH_SECONDS` (60 s), then is checked again. A pass `jti` seen
-before is logged by subject and a hash of the id, and is still accepted.
+before is logged by subject and a hash of the id, and is still accepted; the memory of ids holds the last `JTI_MEMORY` (10 000) ids.
 
 Request checks: the freezer is known, the action is `set_setpoint` (`setpoint_c`, -30.0 to
 -12.0) or `defrost` (`duration_minutes`, whole number 5 to 60), and `params` holds exactly
