@@ -7,6 +7,7 @@ is rejected. Every request is decided on its own: a bad one never stops the othe
 import hashlib
 import logging
 import math
+from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
@@ -28,6 +29,8 @@ CLOCK_LEEWAY_SECONDS = 60
 KEY_REFETCH_SECONDS = 60
 KEY_MAX_AGE_SECONDS = 600
 SUBJECT_MAX_LENGTH = 64
+# Pass ids remembered for the reuse log; the oldest are forgotten beyond this.
+JTI_MEMORY = 10_000
 
 PASS_REJECTED = "technician pass not accepted"
 CHECK_FAILED = "request could not be checked"
@@ -128,7 +131,7 @@ class Approver:
         self.api, self.db, self.clock = api, db, clock
         self._checker: PassChecker | None = None
         self._key_fetched_at = float("-inf")
-        self._seen_jti: set[str] = set()
+        self._seen_jti: OrderedDict[str, None] = OrderedDict()
 
     def checker(self) -> PassChecker:
         if self._checker is None or self.clock() - self._key_fetched_at > KEY_MAX_AGE_SECONDS:
@@ -153,7 +156,10 @@ class Approver:
         digest = hashlib.sha256(claims["jti"].encode()).hexdigest()[:16]
         if digest in self._seen_jti:
             log.info("technician pass of %s used again (jti %s)", claims["sub"], digest)
-        self._seen_jti.add(digest)
+            self._seen_jti.move_to_end(digest)
+        self._seen_jti[digest] = None
+        while len(self._seen_jti) > JTI_MEMORY:
+            self._seen_jti.popitem(last=False)
 
     def decide(self, item: Any, freezer_ids: set[str]) -> MaintenanceDecision | None:
         """The decision for one request as the store sent it. Never raises for a bad request:

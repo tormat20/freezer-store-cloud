@@ -278,6 +278,15 @@ def test_same_pass_two_requests_both_approved(worker, store, caplog):
     assert "tech-0417" in caplog.text
 
 
+def test_pass_id_memory_is_bounded(store, api, clock, monkeypatch):
+    """Reuse is only logged, so the memory of pass ids has a cap and does not grow with traffic."""
+    monkeypatch.setattr(maintenance, "JTI_MEMORY", 5)
+    approver = maintenance.Approver(api, None, clock)
+    for number in range(12):
+        approver._claims(make_pass(store, jti=f"pass-{number}"))
+    assert len(approver._seen_jti) == 5
+
+
 # -- 8: a bad item never stops the batch -------------------------------------------------------
 
 def test_params_not_object_does_not_block_batch(worker, store, api, monkeypatch):
@@ -361,24 +370,56 @@ def test_unknown_freezer_rejected(worker, client, store):
 
 # -- 9: key rotation --------------------------------------------------------------------------
 
+def approve_one(worker, store) -> None:
+    """Approves one good request, so that the key is fetched and cached."""
+    store.enqueue_request("frys-03", "defrost", {"duration_minutes": 20})
+    worker.run_once()
+
+
 def test_key_rotation_refetches(worker, store, clock):
-    worker.run_once()   # fetches the key
+    approve_one(worker, store)   # the key is now cached with the old key
+    assert len(store.maintenance_requests("approved")) == 1
     store.rotate_pass_key()
-    clock.advance(120)
+    clock.advance(maintenance.KEY_REFETCH_SECONDS + 1)
     request = store.enqueue_request("frys-01", "defrost", {"duration_minutes": 20})
     worker.run_once()
-    assert store.maintenance_requests("approved")[0].id == request.id
+    assert store.maintenance_requests("approved")[-1].id == request.id
+
+
+def test_rotation_within_refetch_limit_still_rejected(worker, client, store, clock):
+    """Within KEY_REFETCH_SECONDS of the last fetch the key is not fetched again: a pass signed with
+    the new key is rejected until the limit has passed, then accepted."""
+    approve_one(worker, store)
+    store.rotate_pass_key()
+    clock.advance(maintenance.KEY_REFETCH_SECONDS - 10)
+    early = store.enqueue_request("frys-01", "defrost", {"duration_minutes": 20})
+    worker.run_once()
+    assert rejected_reason(client, early.id)
+    clock.advance(20)
+    late = store.enqueue_request("frys-02", "defrost", {"duration_minutes": 20})
+    worker.run_once()
+    assert store.maintenance_requests("approved")[-1].id == late.id
 
 
 def test_bad_signature_refetch_still_rejects(worker, client, store, clock):
-    worker.run_once()
-    clock.advance(120)
+    approve_one(worker, store)   # cached key
+    clock.advance(maintenance.KEY_REFETCH_SECONDS + 1)
     forged = jwt.encode({"iss": "service-desk", "aud": store.id, "sub": "tech-0001",
                          "iat": int(time.time()) - 30, "exp": int(time.time()) + 900, "jti": "x"},
                         Ed25519PrivateKey.generate(), algorithm="EdDSA")
     request = store.enqueue_request("frys-01", "defrost", {"duration_minutes": 20}, technician_pass=forged)
     worker.run_once()
     assert rejected_reason(client, request.id)
+
+
+def test_key_with_other_algorithm_is_rejected(store, api, clock, monkeypatch):
+    """The key endpoint must name EdDSA; any other algorithm rejects every pass."""
+    real_key = api.technician_pass_key
+    monkeypatch.setattr(api, "technician_pass_key",
+                        lambda: real_key().model_copy(update={"algorithm": "HS256"}))
+    checker = maintenance.Approver(api, None, clock).checker()
+    with pytest.raises(maintenance.Rejected):
+        checker.claims(store.mint_pass())
 
 
 # -- 12: fixed reasons, no token in the store or the log --------------------------------------
