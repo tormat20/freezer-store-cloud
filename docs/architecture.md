@@ -21,7 +21,7 @@ except its own users, so it can run on a laptop.
 | `storeapi.py` | Data shapes of the store API and `StoreApi`, one method per call. |
 | `db.py` | Tables and `Database`, the only code that touches SQLAlchemy sessions. |
 | `sync.py` | Copies freezer states and new readings from the store API to the database. |
-| `maintenance.py` | Decides pending maintenance requests: checks the technician pass and the request. |
+| `maintenance.py` | Decides pending maintenance requests: checks the technician pass and the request, one item at a time. See [Maintenance approval](#maintenance-approval). |
 | `rollouts.py` | Software rollouts: `Rollouts` keeps them in memory and `advance_rollouts` is one worker step that moves each freezer on through `pending` → `sent` → `downloading` → `installing` → `installed` (or `failed`). |
 | `app.py` | `create_app`, the HTTP API, the dashboard and `Worker`, the background loop. |
 | `static/index.html` | The dashboard: one page that reads the HTTP API. |
@@ -85,6 +85,28 @@ an install command succeeds.
 
 Hooks for tests: `enqueue_request` (a technician asks for maintenance) and
 `mint_pass`.
+
+## Maintenance approval
+
+`Approver.run_once` fetches the pending requests as raw items, reads the freezer ids once,
+then decides each item on its own. Each decision defaults to reject; approve is set only
+after every check passes. A failing item (bad shape, unexpected error, store error) is
+rejected or skipped and the rest of the batch is still decided.
+
+Pass checks (`PassChecker`, PyJWT with explicit options): the algorithm, issuer and audience
+come from the service desk key endpoint, never from the token. The signature is required,
+`iss, aud, sub, iat, exp, jti` must all be present, `exp` and `iat` have `CLOCK_LEEWAY_SECONDS`
+(60 s) of leeway, `sub` is a string of 1 to 64 characters. The key is cached for
+`KEY_MAX_AGE_SECONDS` (600 s); a pass that fails its signature triggers one key refetch
+at most every `KEY_REFETCH_SECONDS` (60 s), then is checked again. A pass `jti` seen
+before is logged by subject and a hash of the id, and is still accepted; the memory of ids holds the last `JTI_MEMORY` (10 000) ids.
+
+Request checks: the freezer is known, the action is `set_setpoint` (`setpoint_c`, -30.0 to
+-12.0) or `defrost` (`duration_minutes`, whole number 5 to 60), and `params` holds exactly
+that one key. Booleans, non-finite numbers and non-integer durations are rejected.
+
+The store receives a short fixed reason (for example `technician pass not accepted`).
+Details go to the service log, never the pass or its token.
 
 ## Design rules
 

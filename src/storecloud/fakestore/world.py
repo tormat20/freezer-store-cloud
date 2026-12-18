@@ -279,7 +279,15 @@ class FakeStore:
         ttl = self.timings.pass_ttl if ttl_seconds is None else ttl_seconds
         payload = {"iss": ISSUER, "aud": self.id, "sub": technician, "iat": issued,
                    "exp": int(issued + ttl), "jti": uuid.uuid4().hex} | claims
-        return jwt.encode(payload, self._key, algorithm="EdDSA")
+        return self.sign_pass(payload)
+
+    def sign_pass(self, claims: dict[str, Any]) -> str:
+        """A token with exactly these claims, signed with this store's service desk key."""
+        return jwt.encode(claims, self._key, algorithm="EdDSA")
+
+    def rotate_pass_key(self) -> None:
+        """The service desk replaces its key: passes signed before no longer verify."""
+        self._key = Ed25519PrivateKey.generate()
 
     def enqueue_request(self, freezer_id: str, action: str, params: dict[str, Any],
                         technician_pass: str | None = None) -> MaintenanceRequest:
